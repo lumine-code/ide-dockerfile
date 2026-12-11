@@ -57,6 +57,11 @@ describe("ide-dockerfile bundled server", () => {
 
   it("advertises every Dockerfile protocol feature", async () => {
     const { capabilities } = await client.start();
+    expect(client.launch.args).toEqual([
+      require.resolve("dockerfile-language-server-nodejs/lib/server.js"),
+      "--stdio",
+    ]);
+    expect(client.launch.cwd).toBe(rootPath);
     expect(capabilities.textDocumentSync).toBe(2);
     expect(capabilities.completionProvider.resolveProvider).toBe(true);
     expect(capabilities.completionProvider.triggerCharacters).toEqual(["=", " ", "$", "-"]);

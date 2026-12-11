@@ -1,7 +1,10 @@
-const { serverContext } = require("./helpers/server-context");
-const fs = require("fs");
+const { resolveAdapterServer, serverContext } = require("./helpers/server-context");
 const main = require("../lib/main");
-const { resolveServer: resolveServerWithContext, managedServer } = require("../lib/server");
+const { managedServer, stdioServer } = require("../lib/server");
+const resolveServerWithContext = (context, configuredPath) => {
+  lumine.config.set(stdioServer.configuredPathKey, configuredPath);
+  return resolveAdapterServer({ stdioServer }, context);
+};
 const resolveServer = (configuredPath, managedServer = null) =>
   resolveServerWithContext(serverContext({ rootPath: __dirname, managedServer }), configuredPath);
 
@@ -34,18 +37,25 @@ const registerAdapter = (overrides = {}) => {
 };
 
 describe("ide-dockerfile server resolution", () => {
+  afterEach(() => lumine.config.unset(stdioServer.configuredPathKey));
+
   it("uses a configured executable with stdio", async () => {
     const launch = await resolveServer(process.execPath);
     expect(launch).toEqual(
-      jasmine.objectContaining({ command: process.execPath, args: ["--stdio"] }),
+      jasmine.objectContaining({
+        command: process.execPath,
+        args: ["--stdio"],
+        cwd: __dirname,
+        transport: "stdio",
+      }),
     );
   });
 
   it("launches the exact bundled server through Electron's Node runtime", async () => {
     const launch = await resolveServer("");
+    const bundled = require.resolve("dockerfile-language-server-nodejs/lib/server.js");
     expect(launch.command).toBe(process.execPath);
-    expect(launch.args[1]).toBe("--stdio");
-    expect(fs.existsSync(launch.args[0])).toBe(true);
+    expect(launch.args).toEqual([bundled, "--stdio"]);
     expect(launch.env.ELECTRON_RUN_AS_NODE).toBe("1");
     const metadata = require("dockerfile-language-server-nodejs/package.json");
     expect(metadata.version).toBe("0.15.0");
@@ -54,11 +64,11 @@ describe("ide-dockerfile server resolution", () => {
 
   it("prefers a managed install over the bundled server", async () => {
     const managed = {
-      modulePath: require.resolve("dockerfile-language-server-nodejs/lib/server.js"),
+      modulePath: require.resolve("./helpers/server-context"),
       version: "9.9.9",
     };
     const launch = await resolveServer("", managed);
-    expect(launch.args[0]).toBe(managed.modulePath);
+    expect(launch.args).toEqual([managed.modulePath, "--stdio"]);
     // Reported in the session details, so which copy is running is visible.
     expect(launch.version).toBe("9.9.9");
     expect((await resolveServer(process.execPath, managed)).command).toBe(process.execPath);
@@ -69,7 +79,9 @@ describe("ide-dockerfile server resolution", () => {
     // a working server rather than to none.
     expect(managedServer.source).toBe("npm");
     expect(managedServer.bundled).toBe(true);
-    expect(managedServer.module).toContain("node_modules/");
+    expect(managedServer.module).toBe(
+      "node_modules/dockerfile-language-server-nodejs/lib/server.js",
+    );
   });
 });
 
@@ -93,8 +105,10 @@ describe("ide-dockerfile adapter", () => {
     expect(adapter.grammarScopes).toEqual(["source.dockerfile"]);
     expect(adapter.sessionScope).toBe("project-root");
     expect(adapter.settingsKeyPaths).toEqual(["ide-dockerfile"]);
-    expect(adapter.restartKeyPaths).toEqual(["ide-dockerfile.serverPath"]);
-    const launch = await adapter.resolveServer(serverContext({ rootPath: __dirname }));
+    expect(adapter.stdioServer.configuredPathKey).toBe("ide-dockerfile.serverPath");
+    expect(adapter.stdioServer.allowShellWrapper).toBe(true);
+    expect(adapter.restartKeyPaths).toBeUndefined();
+    const launch = await resolveAdapterServer(adapter, serverContext({ rootPath: __dirname }));
     expect(launch.cwd).toBe(__dirname);
     expect(launch.transport).toBe("stdio");
   });
@@ -184,13 +198,14 @@ describe("ide-dockerfile feature contracts", () => {
 });
 
 describe("ide-dockerfile shared server resolution", () => {
+  afterEach(() => lumine.config.unset(stdioServer.configuredPathKey));
+
   it("uses the configured server without reading an invalid managed installation", async () => {
     const getManagedServer = jasmine
       .createSpy("getManagedServer")
       .and.throwError("The managed installation is corrupt.");
     const context = serverContext({ rootPath: __dirname, getManagedServer });
-    const { resolveServer: resolveWithContext } = require("../lib/server");
-    const launch = await resolveWithContext(context, process.execPath);
+    const launch = await resolveServerWithContext(context, process.execPath);
     expect(launch.command).toBe(process.execPath);
     expect(launch.version).toBeUndefined();
     expect(getManagedServer).not.toHaveBeenCalled();
@@ -201,16 +216,14 @@ describe("ide-dockerfile shared server resolution", () => {
       .createSpy("getManagedServer")
       .and.throwError("The managed installation is corrupt.");
     const context = serverContext({ rootPath: __dirname, getManagedServer });
-    const { resolveServer: resolveWithContext } = require("../lib/server");
-    await expectAsync(resolveWithContext(context, "")).toBeRejectedWithError(
+    await expectAsync(resolveServerWithContext(context, "")).toBeRejectedWithError(
       "The managed installation is corrupt.",
     );
     expect(getManagedServer).toHaveBeenCalledOnceWith();
   });
 
   it("preserves an unavailable selection as null", async () => {
-    const { resolveServer: resolveWithContext } = require("../lib/server");
     const resolver = { select: jasmine.createSpy("select").and.resolveTo(null) };
-    expect(await resolveWithContext({ rootPath: __dirname, resolver }, "")).toBeNull();
+    expect(await resolveServerWithContext({ rootPath: __dirname, resolver }, "")).toBeNull();
   });
 });
